@@ -403,6 +403,25 @@ impl PagesState {
                     ui.ctx.theme.glass_tint = st.glass_tint;
                 }
             });
+            ui.caption("Interface colour");
+            ui.horizontal(|ui| {
+                for (name, hex) in super::hud::ACCENTS {
+                    let r = ui.allocate_response(vec2(34.0, 34.0), Sense::Click);
+                    let c = Color::hex(hex);
+                    let on = super::hud::parse_hex(&st.accent) == hex;
+                    let mut p = ui.painter();
+                    p.shadow(r.rect.shrink(4.0), 13.0, 10.0, c.fade(0.5));
+                    p.fill(r.rect.shrink(4.0), 13.0, c);
+                    if on || r.hovered() {
+                        p.stroke(r.rect, 17.0, 2.0, Color::WHITE.fade(if on { 1.0 } else { 0.5 }));
+                    }
+                    if r.clicked() {
+                        st.accent = format!("#{hex:06x}");
+                        ui.ctx.toast(Some(Icon::Check), name.to_string());
+                    }
+                    ui.space(4.0);
+                }
+            });
         });
 
         let mut lan_toggle: Option<bool> = None;

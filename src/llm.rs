@@ -90,6 +90,8 @@ pub enum ChatEvent {
     Token { text: String },
     Think { text: String },
     Tool { name: String, result: String },
+    /// A coding agent started or continued this session.
+    Session { id: String },
     Done,
     Error { message: String },
 }
@@ -218,6 +220,9 @@ struct PendingCall {
 
 /// Runs one chat turn, streaming tokens to `tx`, executing tool calls along the way.
 pub async fn chat(state: AppState, model: String, history: Vec<Value>, tx: mpsc::Sender<ChatEvent>) {
+    if crate::agents::is_agent(&model) {
+        return crate::agents::chat(state, model, history, None, tx).await;
+    }
     let Some((base, name)) = split_model(&model) else {
         let _ = tx.send(ChatEvent::Error { message: "Pick a model first: open Models and choose or download one.".into() }).await;
         return;

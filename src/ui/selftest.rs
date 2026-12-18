@@ -37,7 +37,7 @@ pub fn run(state: AppState, dir: &str) -> Result<(), String> {
     }
 
     // Click the composer, type, press Enter.
-    let composer = vec2(700.0, 714.0);
+    let composer = vec2(420.0, 730.0);
     step(&mut host, &mut app, &[Event::PointerMoved(composer)]);
     step(&mut host, &mut app, &[Event::PointerDown]);
     step(&mut host, &mut app, &[Event::PointerUp]);
@@ -61,7 +61,7 @@ pub fn run(state: AppState, dir: &str) -> Result<(), String> {
     image::save_buffer(format!("{dir}/live-chat.png"), &host.pixels(), 1180, 780, image::ColorType::Rgba8).map_err(|e| e.to_string())?;
 
     // Models page lists the mock model.
-    app.page = Page::Models;
+    app.drawer = Some(Page::Brains);
     for _ in 0..120 {
         step(&mut host, &mut app, &[]);
     }

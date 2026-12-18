@@ -40,6 +40,22 @@ pub struct Settings {
     pub studio_voice: String,
     #[serde(default = "default_studio_url")]
     pub studio_url: String,
+    /// Colour of the interface (hex like #ff8a1f).
+    #[serde(default = "default_accent")]
+    pub accent: String,
+    /// Folder the coding agents (Claude Code, OpenCode) work in.
+    #[serde(default)]
+    pub agent_folder: String,
+    /// Let agents change files without asking.
+    #[serde(default)]
+    pub agent_edits: bool,
+    /// OpenCode model, like "opencode/big-pickle". Empty = its default.
+    #[serde(default)]
+    pub opencode_model: String,
+}
+
+fn default_accent() -> String {
+    "#ff8a1f".into()
 }
 
 fn default_engine() -> String {
@@ -75,6 +91,10 @@ impl Default for Settings {
             voice_engine: "kokoro".into(),
             studio_voice: String::new(),
             studio_url: default_studio_url(),
+            accent: default_accent(),
+            agent_folder: String::new(),
+            agent_edits: false,
+            opencode_model: String::new(),
         }
     }
 }
@@ -110,6 +130,9 @@ pub struct Chat {
     pub title: String,
     pub updated: String,
     pub messages: Vec<ChatMsg>,
+    /// (brain, session id) when this chat is with a coding agent.
+    #[serde(default)]
+    pub agent_session: Option<(String, String)>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]

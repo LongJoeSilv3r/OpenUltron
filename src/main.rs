@@ -8,7 +8,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agents;
 mod audio;
+mod stats;
 mod llm;
 mod models;
 mod pilot;
@@ -113,6 +115,33 @@ fn main() {
             let l = tokio::net::TcpListener::bind(("127.0.0.1", 47811)).await.expect("bind");
             println!("serving on 127.0.0.1:47811");
             axum::serve(l, server::router(state, false)).await.ok();
+        });
+        return;
+    }
+    if has("--check-agent") {
+        // --check-agent claude::sonnet  : one turn, then a follow-up in the same session.
+        let model = args.iter().skip_while(|a| *a != "--check-agent").nth(1).cloned().unwrap_or("claude::default".into());
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+        let state = state::AppState::new(state::data_dir(), rt.handle().clone());
+        rt.block_on(async {
+            let mut session = None;
+            for prompt in ["My secret word is pelican. Reply with just: noted.", "What is my secret word? One word."] {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+                let h = vec![serde_json::json!({"role":"user","content":prompt})];
+                let t = std::time::Instant::now();
+                tokio::spawn(agents::chat(state.clone(), model.clone(), h, session.clone(), tx));
+                let mut text = String::new();
+                while let Some(ev) = rx.recv().await {
+                    match ev {
+                        llm::ChatEvent::Token { text: t } => text.push_str(&t),
+                        llm::ChatEvent::Session { id } => session = Some(id),
+                        llm::ChatEvent::Tool { name, result } => println!("  tool: {name} {result}"),
+                        llm::ChatEvent::Error { message } => println!("  ERROR: {message}"),
+                        _ => {}
+                    }
+                }
+                println!("[{:.1}s] {prompt}\n  -> {}  (session {:?})", t.elapsed().as_secs_f32(), text.trim(), session.as_deref().map(|s| &s[..8.min(s.len())]));
+            }
         });
         return;
     }

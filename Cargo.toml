@@ -1,11 +1,12 @@
 [package]
 name = "black-mesa"
-version = "0.2.0"
+version = "0.3.0"
 description = "Black Mesa: a lightweight local AI assistant with a liquid-glass interface"
 edition = "2021"
 license = "Apache-2.0"
 
 [dependencies]
+sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
 # Interface: GPU liquid glass (the user's fork of rust-glass)
 rust-glass = { git = "https://github.com/LongJoeSilv3r/rust-glass" }
 # Local server for phones
@@ -48,6 +49,7 @@ windows = { version = "0.61", features = [
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_Storage_EnhancedStorage",
   "Win32_System_Variant",
+  "Win32_System_Power",
   "Win32_Foundation",
 ] }
 winreg = "0.55"

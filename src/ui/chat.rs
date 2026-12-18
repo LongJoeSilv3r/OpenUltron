@@ -7,11 +7,11 @@ use rust_glass::prelude::*;
 use rust_glass::widgets::scroll::set_scroll_offset;
 use serde_json::json;
 
+use super::hud::Palette;
 use super::{art, Core, Msg};
 use crate::llm::ChatEvent;
 use crate::store::{Chat, ChatMsg};
 
-const TEXT: Color = Color::rgb(0.96, 0.94, 0.90);
 const SUGGESTIONS: [&str; 3] = [
     "Remind me to stretch in 30 minutes",
     "What can you do on this PC?",
@@ -36,6 +36,14 @@ pub struct ChatState {
     history_pick: usize,
     /// Height of the conversation last frame, for scrolling to the end.
     content_h: f32,
+    /// (brain, session) when talking to a coding agent.
+    agent_session: Option<(String, String)>,
+    model_at_send: String,
+    sent_at: Option<std::time::Instant>,
+    /// Seconds to the first word of the last reply.
+    pub first_word: Option<f32>,
+    /// Recent activity for the NOW panel: (what, detail, time).
+    pub feed: Vec<(String, String, String)>,
 }
 
 impl ChatState {
@@ -47,6 +55,7 @@ impl ChatState {
         if let Some(c) = core.state.store.read(|db| db.chats.first().cloned()) {
             self.chat_id = Some(c.id);
             self.msgs = c.messages;
+            self.agent_session = c.agent_session;
             self.stick_bottom = 8;
         }
     }
@@ -56,6 +65,7 @@ impl ChatState {
         self.chat_id = None;
         self.msgs.clear();
         self.input.clear();
+        self.agent_session = None;
     }
 
     pub fn send(&mut self, core: &Core, text: String) {
@@ -78,7 +88,15 @@ impl ChatState {
         self.stick_bottom = 30;
         let model = core.state.store.read(|db| db.settings.default_model.clone()).unwrap_or_default();
         let (tx, mut rx) = tokio::sync::mpsc::channel(256);
-        core.state.rt.spawn(crate::llm::chat(core.state.clone(), model, history, tx));
+        self.sent_at = Some(std::time::Instant::now());
+        self.model_at_send = model.clone();
+        if crate::agents::is_agent(&model) {
+            let session = self.agent_session.as_ref().filter(|(m, _)| *m == model).map(|(_, s)| s.clone());
+            self.log_feed("Agent", &short_model(&model));
+            core.state.rt.spawn(crate::agents::chat(core.state.clone(), model, history, session, tx));
+        } else {
+            core.state.rt.spawn(crate::llm::chat(core.state.clone(), model, history, tx));
+        }
         let bus = core.bus.clone();
         core.state.rt.spawn(async move {
             while let Some(ev) = rx.recv().await {
@@ -93,12 +111,21 @@ impl ChatState {
         match ev {
             ChatEvent::Token { text } => {
                 self.thinking = false;
+                if let Some(t) = self.sent_at.take() {
+                    self.first_word = Some(t.elapsed().as_secs_f32());
+                }
                 last.content.push_str(&text);
                 self.speak_ready(core, false);
                 self.stick_bottom = self.stick_bottom.max(4);
             }
             ChatEvent::Think { .. } => self.thinking = true,
-            ChatEvent::Tool { name, .. } => last.tools.push(name),
+            ChatEvent::Tool { name, result } => {
+                last.tools.push(name.clone());
+                self.log_feed(tool_label(&name), &result);
+            }
+            ChatEvent::Session { id } => {
+                self.agent_session = Some((self.model_at_send.clone(), id));
+            }
             ChatEvent::Done => {
                 self.speak_ready(core, true);
                 self.finish(core);
@@ -112,6 +139,12 @@ impl ChatState {
                 self.finish(core);
             }
         }
+    }
+
+    fn log_feed(&mut self, what: &str, detail: &str) {
+        let now = chrono::Local::now().format("%H:%M").to_string();
+        self.feed.insert(0, (what.to_string(), detail.chars().take(70).collect(), now));
+        self.feed.truncate(12);
     }
 
     fn finish(&mut self, core: &Core) {
@@ -180,9 +213,10 @@ impl ChatState {
             .map(|m| m.content.chars().take(48).collect::<String>())
             .unwrap_or_else(|| "New chat".into());
         let msgs = self.msgs.clone();
+        let agent_session = self.agent_session.clone();
         core.state.store.write(|db| {
             db.chats.retain(|c| c.id != id);
-            db.chats.insert(0, Chat { id, title, updated: chrono::Local::now().to_rfc3339(), messages: msgs });
+            db.chats.insert(0, Chat { id, title, updated: chrono::Local::now().to_rfc3339(), messages: msgs, agent_session });
             db.chats.truncate(60);
         });
     }
@@ -209,14 +243,46 @@ impl ChatState {
         }
     }
 
-    pub fn show(&mut self, core: &Core, ctx: &mut Context, area: Rect, appear: f32) {
-        if self.transcribing && self.recorder.is_none() {
-            // Cleared when the transcript arrives (handled by the window) or a new send starts.
-            if self.streaming {
-                self.transcribing = false;
-            }
+    /// 0 idle, 1 thinking, 2 speaking, 3 listening.
+    pub fn mode(&self, core: &Core) -> u8 {
+        if self.recorder.is_some() {
+            3
+        } else if core.state.tts.speaking.load(Ordering::Relaxed) {
+            2
+        } else if self.thinking || self.transcribing || self.streaming {
+            1
+        } else {
+            0
         }
-        // Enter sends; Shift+Enter makes a new line.
+    }
+
+    pub fn level(&self, core: &Core) -> f32 {
+        core.state.tts.level().max(self.recorder.as_ref().map(|r| r.level() * 1.5).unwrap_or(0.0)).min(1.0)
+    }
+
+    /// The line shown under the core: what is being said right now.
+    pub fn live_line(&self) -> String {
+        if self.recorder.is_some() {
+            return "Listening… tap the core or press Space when you're done".into();
+        }
+        if self.transcribing {
+            return "Catching that…".into();
+        }
+        let Some(last) = self.msgs.last() else { return String::new() };
+        if !self.streaming || last.role != "assistant" {
+            return String::new();
+        }
+        let text = last.content.trim();
+        if text.is_empty() {
+            return String::new();
+        }
+        let tail: String = text.chars().rev().take(140).collect::<Vec<_>>().into_iter().rev().collect();
+        let tail = tail.replace('\n', " ");
+        if text.chars().count() > 140 { format!("…{}", tail.trim_start()) } else { tail }
+    }
+
+    /// Keys that work anywhere: Space talks (when not typing), Enter sends.
+    pub fn keys(&mut self, core: &Core, ctx: &mut Context, drawer_open: bool) {
         if self.composer_focused && !ctx.input.modifiers.shift && ctx.input.keys.iter().any(|k| k.0 == Key::Enter) {
             ctx.input.take_key(Key::Enter);
             let text = self.input.trim().to_string();
@@ -225,97 +291,66 @@ impl ChatState {
                 self.send(core, text);
             }
         }
+        if !self.composer_focused && !drawer_open && ctx.input.keys.iter().any(|k| k.0 == Key::Space) {
+            ctx.input.take_key(Key::Space);
+            self.toggle_mic(core, ctx);
+        }
+    }
 
-        let level = core.state.tts.level().max(self.recorder.as_ref().map(|r| r.level()).unwrap_or(0.0));
-        let mode = if self.recorder.is_some() {
-            3
-        } else if core.state.tts.speaking.load(Ordering::Relaxed) {
-            2
-        } else if self.thinking || self.transcribing {
-            1
-        } else {
-            0
-        };
+    pub fn core_clicked(&mut self, core: &Core, ctx: &mut Context) {
+        if core.state.tts.speaking.load(Ordering::Relaxed) && self.recorder.is_none() {
+            core.state.tts.stop();
+            return;
+        }
+        self.toggle_mic(core, ctx);
+    }
 
-        let header = Rect { min: area.min, max: vec2(area.max.x, area.min.y + 58.0) };
-        let composer = Rect { min: vec2(area.min.x, area.max.y - 92.0), max: area.max };
-        let body = Rect { min: vec2(area.min.x, header.max.y + 6.0), max: vec2(area.max.x, composer.min.y - 8.0) };
-
-        // Header.
-        Panel::new("chat-header", header).corner(22.0).padding(10.0).show(ctx, |ui| {
-            ui.opacity = appear;
-            ui.horizontal(|ui| {
-                let (_, r) = ui.scope(|ui| ui.allocate(vec2(38.0, 38.0)));
-                let t = ui.ctx.time;
-                art::orb(&mut ui.painter(), r.center(), 12.0, level, t, mode);
-                let status = match mode {
-                    3 => "Listening… click the mic again when you're done".to_string(),
-                    2 => "Speaking".to_string(),
-                    1 => "Thinking…".to_string(),
-                    _ => core.state.store.read(|db| db.settings.default_model.clone()).map(|m| short_model(&m)).unwrap_or_else(|| "No model chosen yet".into()),
-                };
-                let reserve = if core.state.store.read(|db| db.chats.is_empty()) { 140.0 } else { 330.0 };
-                ui.vertical(ui.available_width() - reserve, |ui| {
-                    ui.spacing = 0.0;
-                    ui.styled_text("Chat", TextStyle::new(17.0).weight(Weight::Semibold), TEXT);
-                    ui.caption(&status);
-                });
-                let chats: Vec<(String, String)> = core.state.store.read(|db| db.chats.iter().map(|c| (c.id.clone(), c.title.clone())).collect());
-                if !chats.is_empty() {
-                    let names: Vec<String> = std::iter::once("Recent chats".to_string()).chain(chats.iter().map(|c| c.1.clone())).collect();
-                    let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
-                    self.history_pick = 0;
-                    if ComboBox::new(&mut self.history_pick, &refs).width(180.0).show(ui) && self.history_pick > 0 {
-                        let id = chats[self.history_pick - 1].0.clone();
-                        if let Some(c) = core.state.store.read(|db| db.chats.iter().find(|c| c.id == id).cloned()) {
-                            core.state.tts.stop();
-                            self.chat_id = Some(c.id);
-                            self.msgs = c.messages;
-                            self.stick_bottom = 8;
-                        }
-                    }
+    /// The transcript panel: the conversation in Ultron's log style.
+    pub fn transcript(&mut self, core: &Core, ui: &mut Ui, pal: &Palette) {
+        if self.msgs.is_empty() {
+            ui.styled_text("Press Space or tap the core, then speak. You can also type below.", TextStyle::new(13.5).wrap(ui.available_width()), pal.muted);
+            ui.space(10.0);
+            let mut picked = None;
+            for s in SUGGESTIONS {
+                if ui.add(Button::new(s).small()).clicked() {
+                    picked = Some(s.to_string());
                 }
-                if ui.add(Button::new("New").icon(Icon::Plus)).clicked() {
-                    self.new_chat(core);
-                }
-                if mode == 2 && ui.add(Button::icon_only(Icon::Pause)).clicked() {
-                    core.state.tts.stop();
-                }
-            });
-        });
-
-        // Messages.
-        let mut picked: Option<String> = None;
+            }
+            if let Some(t) = picked {
+                self.send(core, t);
+            }
+            return;
+        }
+        let height = ui.max_rect.height();
+        if self.stick_bottom > 0 {
+            let end = (self.content_h + 8.0 - height).max(0.0);
+            set_scroll_offset(ui, "log-scroll", vec2(0.0, end));
+            self.stick_bottom -= 1;
+        }
         let mut speak: Option<String> = None;
         let mut copy: Option<String> = None;
-        region(ctx, "chat-body", body, |ui| {
-            ui.opacity = appear;
-            if self.msgs.is_empty() {
-                empty_state(ui, level, mode, &mut picked);
-                return;
-            }
-            if self.stick_bottom > 0 {
-                let end = (self.content_h + 12.0 + 16.0 - body.height()).max(0.0);
-                set_scroll_offset(ui, "chat-scroll", vec2(0.0, end));
-                self.stick_bottom -= 1;
-            }
-            let content_h = &mut self.content_h;
-            ScrollArea::new().id("chat-scroll").fade(24.0, 24.0).insets(12.0, 16.0).show(ui, |ui| {
-                ui.max_rect.max.x -= 14.0;
-                ui.spacing = 10.0;
-                let (_, r) = ui.scope(|ui| {
-                let n = self.msgs.len();
-                for (i, m) in self.msgs.iter().enumerate() {
-                    let live = self.streaming && i + 1 == n;
-                    if m.role == "user" {
-                        user_bubble(ui, &m.content);
-                    } else {
+        let content_h = &mut self.content_h;
+        let me = "Black Mesa".to_string();
+        let streaming = self.streaming;
+        let msgs = &self.msgs;
+        ScrollArea::new().id("log-scroll").fade(18.0, 18.0).insets(0.0, 8.0).show(ui, |ui| {
+            ui.max_rect.max.x -= 10.0;
+            ui.spacing = 12.0;
+            let (_, r) = ui.scope(|ui| {
+                let n = msgs.len();
+                for (i, m) in msgs.iter().enumerate() {
+                    let live = streaming && i + 1 == n;
+                    ui.scope(|ui| {
+                        ui.spacing = 3.0;
+                        let who = if m.role == "user" { "YOU".to_string() } else { me.to_uppercase() };
+                        let spaced: String = who.chars().flat_map(|c| [c, ' ']).collect();
+                        ui.styled_text(spaced.trim_end(), TextStyle::new(10.0).weight(Weight::Semibold).mono(), if m.role == "user" { pal.muted } else { pal.acc });
                         if !m.tools.is_empty() {
-                            ui.caption(&format!("✓ {}", m.tools.iter().map(|t| tool_label(t)).collect::<Vec<_>>().join(" · ")));
+                            ui.styled_text(&format!("✓ {}", m.tools.iter().map(|t| tool_label(t)).collect::<Vec<_>>().join(" · ")), TextStyle::new(11.0).wrap(ui.available_width()), pal.muted);
                         }
                         let text = if m.content.is_empty() && live { "…" } else { &m.content };
-                        assistant_bubble(ui, text);
-                        if !live && !m.content.is_empty() {
+                        log_text(ui, text, pal);
+                        if m.role != "user" && !live && !m.content.is_empty() && i + 1 == n {
                             ui.horizontal(|ui| {
                                 if ui.add(Button::new("Copy").icon(Icon::Copy).small().plain()).clicked() {
                                     copy = Some(m.content.clone());
@@ -325,57 +360,57 @@ impl ChatState {
                                 }
                             });
                         }
-                    }
+                    });
                 }
-                });
-                *content_h = r.height();
             });
+            *content_h = r.height();
         });
         if let Some(t) = copy {
-            ctx.copy_text(t);
-            ctx.toast(Some(Icon::Copy), "Copied");
+            ui.ctx.copy_text(t);
+            ui.ctx.toast(Some(Icon::Copy), "Copied");
         }
         if let Some(t) = speak {
             core.state.tts.speak(&t, core.state.voice());
         }
-        if let Some(t) = picked {
-            self.send(core, t);
-        }
+    }
 
-        // Composer.
+    /// The command bar: microphone, what to say, which brain, send.
+    pub fn bar(&mut self, core: &Core, ui: &mut Ui, pal: &Palette, models: &mut super::models::ModelsState) -> bool {
         let mut mic_clicked = false;
         let mut send_now = false;
         let streaming = self.streaming;
         let recording = self.recorder.is_some();
-        Panel::new("composer", composer).corner(26.0).padding(12.0).show(ctx, |ui| {
-            ui.opacity = appear;
-            ui.horizontal(|ui| {
-                // Microphone button, drawn by hand.
-                let r = ui.allocate_response(vec2(48.0, 48.0), Sense::Click);
-                let hover = r.hovered();
-                let mut p = ui.painter();
-                let bg = if recording { Color::hex(0xff5a3c).fade(0.85) } else if hover { Color::white(0.16) } else { Color::white(0.08) };
-                p.fill(r.rect, 24.0, bg);
-                art::mic(&mut p, r.rect.center(), 26.0, if recording { Color::WHITE } else { TEXT });
-                if r.clicked() {
-                    mic_clicked = true;
-                }
-                let w = ui.available_width() - 64.0;
-                let hint = if recording { "Listening…" } else { "Message Black Mesa  ·  Enter to send, Shift+Enter for a new line" };
-                let resp = ui.add(TextEdit::new(&mut self.input).hint(hint).rows(2).width(w));
-                self.composer_focused = resp.focused;
-                if streaming {
-                    if ui.add(Button::icon_only(Icon::Close)).clicked() {
-                        core.state.tts.stop();
-                    }
-                } else if ui.add(Button::icon_only(Icon::ChevronUp).prominent()).clicked() {
-                    send_now = true;
-                }
+        ui.horizontal(|ui| {
+            let r = ui.allocate_response(vec2(46.0, 46.0), Sense::Click);
+            let hover = r.hovered();
+            let mut p = ui.painter();
+            if recording {
+                p.shadow(r.rect, 12.0, 14.0, pal.acc.fade(0.6));
+                p.fill(r.rect, 12.0, pal.acc);
+            } else {
+                p.fill(r.rect, 12.0, if hover { pal.acc.fade(0.16) } else { Color::black(0.15) });
+                p.stroke(r.rect, 12.0, 1.0, pal.acc.fade(if hover { 0.9 } else { 0.3 }));
+            }
+            art::mic(&mut p, r.rect.center(), 24.0, if recording { Color::hex(0x100404) } else { pal.muted });
+            if r.clicked() {
+                mic_clicked = true;
+            }
+            let w = ui.available_width() - 54.0 - 230.0;
+            let hint = if recording { "Listening…" } else { "Type a command…" };
+            let resp = ui.add(TextEdit::new(&mut self.input).hint(hint).width(w));
+            self.composer_focused = resp.focused;
+            ui.vertical(220.0, |ui| {
+                ui.space(5.0);
+                models.compact_picker(ui, &core.state);
             });
+            if streaming {
+                if ui.add(Button::icon_only(Icon::Close)).clicked() {
+                    core.state.tts.stop();
+                }
+            } else if ui.add(Button::icon_only(Icon::ChevronRight).prominent()).clicked() {
+                send_now = true;
+            }
         });
-        if mic_clicked {
-            self.toggle_mic(core, ctx);
-        }
         if send_now {
             let text = self.input.trim().to_string();
             if !text.is_empty() {
@@ -383,6 +418,25 @@ impl ChatState {
                 self.send(core, text);
             }
         }
+        mic_clicked
+    }
+
+    pub fn mic(&mut self, core: &Core, ctx: &mut Context) {
+        self.toggle_mic(core, ctx);
+    }
+
+    pub fn open_chat(&mut self, core: &Core, id: &str) {
+        if let Some(c) = core.state.store.read(|db| db.chats.iter().find(|c| c.id == id).cloned()) {
+            core.state.tts.stop();
+            self.chat_id = Some(c.id);
+            self.msgs = c.messages;
+            self.agent_session = c.agent_session;
+            self.stick_bottom = 8;
+        }
+    }
+
+    pub fn start_new(&mut self, core: &Core) {
+        self.new_chat(core);
     }
 
     pub fn transcript_done(&mut self) {
@@ -390,9 +444,11 @@ impl ChatState {
     }
 }
 
-fn short_model(id: &str) -> String {
+pub fn short_model(id: &str) -> String {
     match id.split_once("::") {
-        Some((p, m)) => format!("{m}  ·  {}", if p == "ollama" { "Ollama" } else { "Magnitude" }),
+        Some(("claude", v)) => if v == "default" { "Claude Code".into() } else { format!("Claude Code · {v}") },
+        Some(("opencode", _)) => "OpenCode".into(),
+        Some((p, m)) => format!("{m} · {}", if p == "ollama" { "Ollama" } else { "Magnitude" }),
         None => id.to_string(),
     }
 }
@@ -404,42 +460,6 @@ fn tool_label(t: &str) -> &str {
         "list_reminders" => "Checked reminders",
         other => other,
     }
-}
-
-fn empty_state(ui: &mut Ui, level: f32, mode: u8, picked: &mut Option<String>) {
-    let area = ui.max_rect;
-    let center = vec2(area.center().x, area.min.y + area.height() * 0.36);
-    let t = ui.ctx.time;
-    art::orb(&mut ui.painter(), center, 46.0, level, t, mode);
-    let title = ui.layout_text("How can I help?", &TextStyle::new(26.0).weight(Weight::Bold));
-    let title_rect = Rect::from_center_size(center + vec2(0.0, 96.0), title.size);
-    ui.painter().text(title_rect.min, &title, TEXT);
-    let sub = ui.layout_text("Type, or click the mic and talk. Everything runs on this PC.", &TextStyle::new(14.0));
-    let sub_rect = Rect::from_center_size(center + vec2(0.0, 128.0), sub.size);
-    ui.painter().text(sub_rect.min, &sub, Color::white(0.62));
-    let chips = Rect { min: vec2(area.min.x + 40.0, center.y + 160.0), max: vec2(area.max.x - 40.0, center.y + 210.0) };
-    ui.in_rect("chips", chips, |ui| {
-        ui.horizontal(|ui| {
-            let total: f32 = SUGGESTIONS.iter().map(|s| ui.ctx.measure(s, 14.0, Weight::Regular).x + 40.0).sum::<f32>() + 20.0;
-            ui.space(((ui.available_width() - total) / 2.0).max(0.0));
-            for s in SUGGESTIONS {
-                if ui.add(Button::new(s)).clicked() {
-                    *picked = Some(s.to_string());
-                }
-            }
-        });
-    });
-}
-
-fn user_bubble(ui: &mut Ui, text: &str) {
-    let max = ui.available_width() * 0.74;
-    let layout = ui.layout_text(text, &TextStyle::new(15.0).wrap(max - 28.0));
-    let size = layout.size + vec2(28.0, 20.0);
-    let row = ui.allocate(vec2(ui.available_width(), size.y));
-    let rect = Rect { min: vec2(row.max.x - size.x, row.min.y), max: row.max };
-    let mut p = ui.painter();
-    p.gradient(rect, 18.0, Color::hex(0xff9a3c).fade(0.92), Color::hex(0xe0621a).fade(0.92), vec2(0.0, 1.0));
-    p.text(rect.min + vec2(14.0, 10.0), &layout, Color::WHITE);
 }
 
 /// One block of a reply: prose or code.
@@ -476,36 +496,21 @@ fn blocks(text: &str) -> Vec<Block<'_>> {
     out
 }
 
-fn assistant_bubble(ui: &mut Ui, text: &str) {
-    let max = (ui.available_width() * 0.86).min(820.0);
-    let inner = max - 32.0;
-    let mut layouts = vec![];
-    let mut h = 16.0;
-    let mut w: f32 = 60.0;
+fn log_text(ui: &mut Ui, text: &str, pal: &Palette) {
+    let w = ui.available_width();
     for b in blocks(text) {
-        let (l, code) = match b {
-            Block::Prose(s) => (ui.layout_text(&s, &TextStyle::new(15.0).wrap(inner)), false),
-            Block::Code(c) => (ui.layout_text(c, &TextStyle::new(13.0).mono().wrap(inner - 24.0)), true),
-        };
-        let lh = l.size.y + if code { 24.0 } else { 0.0 };
-        w = w.max(l.size.x + if code { 24.0 } else { 0.0 });
-        layouts.push((l, code, h));
-        h += lh + 10.0;
-    }
-    let size = vec2((w + 32.0).min(max), h + 6.0);
-    let row = ui.allocate(vec2(ui.available_width(), size.y));
-    let rect = Rect { min: row.min, max: row.min + size };
-    let mut p = ui.painter();
-    p.fill(rect, 18.0, Color::black(0.38));
-    p.stroke(rect, 18.0, 1.0, Color::white(0.10));
-    for (l, code, y) in layouts {
-        let at = rect.min + vec2(16.0, y);
-        if code {
-            let box_ = Rect { min: at, max: at + vec2(size.x - 32.0, l.size.y + 24.0) };
-            p.fill(box_, 10.0, Color::black(0.45));
-            p.text(at + vec2(12.0, 12.0), &l, Color::hex(0xffd7a8));
-        } else {
-            p.text(at, &l, TEXT);
+        match b {
+            Block::Prose(s) => {
+                ui.styled_text(&s, TextStyle::new(14.0).wrap(w), pal.text);
+            }
+            Block::Code(c) => {
+                let l = ui.layout_text(c, &TextStyle::new(12.0).mono().wrap(w - 20.0));
+                let r = ui.allocate(vec2(w, l.size.y + 18.0));
+                let mut p = ui.painter();
+                p.fill(r, 8.0, Color::black(0.45));
+                p.fill(Rect { min: r.min, max: vec2(r.min.x + 2.0, r.max.y) }, 1.0, pal.acc);
+                p.text(r.min + vec2(12.0, 9.0), &l, pal.text.lerp(pal.acc, 0.25));
+            }
         }
     }
 }

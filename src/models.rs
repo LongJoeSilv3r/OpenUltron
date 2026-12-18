@@ -68,7 +68,7 @@ async fn magnitude_json(args: &[&str]) -> Result<Value, String> {
 }
 
 pub async fn installed(s: &AppState) -> Vec<Installed> {
-    let mut out = vec![];
+    let mut out = crate::agents::brains();
     // Ollama
     if let Ok(r) = s.http.get(format!("{}/api/tags", ollama_base())).timeout(Duration::from_secs(4)).send().await {
         if let Ok(v) = r.json::<Value>().await {

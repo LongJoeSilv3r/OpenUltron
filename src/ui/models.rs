@@ -26,6 +26,9 @@ pub struct ModelsState {
     pulls: BTreeMap<String, (String, f32, bool, Option<String>)>,
     confirm_delete: Option<String>,
     picker: usize,
+    /// Models OpenCode can use.
+    pub opencode_models: Vec<String>,
+    folder: Option<String>,
 }
 
 impl ModelsState {
@@ -97,7 +100,20 @@ impl ModelsState {
 
     /// The model picker in the sidebar.
     pub fn model_picker(&mut self, ui: &mut Ui, state: &AppState) {
+        self.picker_inner(ui, state, true);
+    }
+
+    /// The picker without captions, for the command bar.
+    pub fn compact_picker(&mut self, ui: &mut Ui, state: &AppState) {
+        self.picker_inner(ui, state, false);
+    }
+
+    fn picker_inner(&mut self, ui: &mut Ui, state: &AppState, captions: bool) {
         let current = state.store.read(|db| db.settings.default_model.clone()).unwrap_or_default();
+        if self.installed.is_empty() && !captions {
+            ui.caption("No brains found");
+            return;
+        }
         if self.installed.is_empty() {
             ui.caption(if self.loaded { "No models yet: open Models" } else { "Looking for models…" });
             return;
@@ -107,7 +123,7 @@ impl ModelsState {
         self.picker = self.installed.iter().position(|m| m.id == current).unwrap_or(usize::MAX);
         let mut pick = self.picker.min(refs.len().saturating_sub(1));
         let width = ui.available_width();
-        if self.picker == usize::MAX {
+        if self.picker == usize::MAX && captions {
             ui.caption("Pick one:");
         }
         if ComboBox::new(&mut pick, &refs).width(width).show(ui) {
@@ -118,9 +134,68 @@ impl ModelsState {
         }
     }
 
+    /// Settings for the coding agents: where they work and what they may do.
+    fn agents(&mut self, core: &Core, ui: &mut Ui) {
+        let st = core.state.store.read(|db| db.settings.clone());
+        let folder = self.folder.get_or_insert_with(|| if st.agent_folder.is_empty() { crate::agents::default_folder() } else { st.agent_folder.clone() });
+        let has_claude = crate::agents::claude_exe().is_some();
+        let has_opencode = crate::agents::opencode_exe().is_some();
+        let mut edits = st.agent_edits;
+        let mut oc_pick = self.opencode_models.iter().position(|m| *m == st.opencode_model).map(|i| i + 1).unwrap_or(0);
+        let oc_names: Vec<String> = std::iter::once("OpenCode's default".to_string()).chain(self.opencode_models.iter().cloned()).collect();
+        let mut save_folder = false;
+        let mut oc_changed = false;
+        section(ui, "Coding agents", |ui| {
+            ui.spacing = 8.0;
+            SettingsRow::new("Claude Code").icon(Icon::Flash, Color::hex(0xd97757)).show(ui, |ui| {
+                ui.caption(if has_claude { "installed · uses your Claude sign-in" } else { "not found on this PC" });
+            });
+            SettingsRow::new("OpenCode").icon(Icon::Flash, Color::hex(0x9aa4ff)).show(ui, |ui| {
+                ui.caption(if has_opencode { "installed" } else { "not found on this PC" });
+            });
+            ui.caption("Working folder: the agents read and change files only inside this folder.");
+            ui.horizontal(|ui| {
+                let w = ui.available_width() - 70.0;
+                let r = ui.add(TextEdit::new(folder).width(w));
+                if r.focused && ui.ctx.input.keys.iter().any(|k| k.0 == Key::Enter) {
+                    save_folder = true;
+                }
+                if ui.add(Button::new("Save").small()).clicked() {
+                    save_folder = true;
+                }
+            });
+            ui.add(Toggle::new(&mut edits).label("Let agents change files without asking"));
+            ui.caption("Off: they can read and suggest, but edits need your say-so. On: Claude Code may edit files and OpenCode runs with --auto.");
+            if has_opencode {
+                ui.caption("Model OpenCode uses");
+                let refs: Vec<&str> = oc_names.iter().map(|s| s.as_str()).collect();
+                let w = ui.available_width();
+                if ComboBox::new(&mut oc_pick, &refs).width(w).show(ui) {
+                    oc_changed = true;
+                }
+            }
+        });
+        if save_folder {
+            let f = folder.trim().to_string();
+            if std::path::Path::new(&f).is_dir() {
+                core.state.store.write(|db| db.settings.agent_folder = f);
+                ui.ctx.toast(Some(Icon::Check), "Working folder saved");
+            } else {
+                ui.ctx.toast(Some(Icon::Warning), "That folder doesn't exist");
+            }
+        }
+        if edits != st.agent_edits {
+            core.state.store.write(|db| db.settings.agent_edits = edits);
+        }
+        if oc_changed {
+            let m = if oc_pick == 0 { String::new() } else { self.opencode_models[oc_pick - 1].clone() };
+            core.state.store.write(|db| db.settings.opencode_model = m);
+        }
+    }
+
     pub fn show(&mut self, core: &Core, ui: &mut Ui) {
         let current = core.state.store.read(|db| db.settings.default_model.clone()).unwrap_or_default();
-        ui.caption("Choose which AI answers you, download new ones, and remove ones you don't use. Ollama and Magnitude both run on this PC.");
+        ui.caption("Choose the brain that answers you. Ollama and Magnitude models run on this PC; Claude Code and OpenCode are coding agents that can also work on files in a folder you choose.");
 
         let mut make_default: Option<String> = None;
         let mut delete: Option<String> = None;
@@ -142,7 +217,12 @@ impl ModelsState {
                     ui.separator();
                 }
                 let is_default = m.id == current;
-                let icon_color = if m.provider == "Ollama" { Color::hex(0xff8a1f) } else { Color::TEAL };
+                let icon_color = match m.provider.as_str() {
+                    "Ollama" => Color::hex(0xff8a1f),
+                    "Claude" => Color::hex(0xd97757),
+                    "OpenCode" => Color::hex(0x9aa4ff),
+                    _ => Color::TEAL,
+                };
                 let label = if is_default { format!("{}   ✓ in use", m.name) } else { m.name.clone() };
                 SettingsRow::new(&label).icon(if m.vision { Icon::Eye } else { Icon::Layers }, icon_color).show(ui, |ui| {
                     let size = if m.size_bytes > 1_000_000 { human_size(m.size_bytes) } else { String::new() };
@@ -172,6 +252,7 @@ impl ModelsState {
                 }
             });
         });
+        self.agents(core, ui);
         match make_default {
             Some(id) if id.is_empty() => self.refresh(core),
             Some(id) => {
