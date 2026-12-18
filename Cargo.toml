@@ -1,0 +1,66 @@
+[package]
+name = "black-mesa"
+version = "0.2.0"
+description = "Black Mesa: a lightweight local AI assistant with a liquid-glass interface"
+edition = "2021"
+license = "Apache-2.0"
+
+[dependencies]
+# Interface: GPU liquid glass (the user's fork of rust-glass)
+rust-glass = { git = "https://github.com/LongJoeSilv3r/rust-glass" }
+# Local server for phones
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "blocking"] }
+rust-embed = "8"
+mime_guess = "2"
+# Data
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+rand = "0.8"
+base64 = "0.22"
+# Voice: Kokoro neural speech (sherpa-onnx), playback and microphone
+sherpa-onnx = "2"
+rodio = { version = "0.21", default-features = false, features = ["playback"] }
+cpal = "0.16"
+bzip2 = "0.6"
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# Pilot
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+xcap = "0.7"
+enigo = "0.5"
+# Phone pairing
+qrcode = { version = "0.14", default-features = false, features = ["svg", "image"] }
+local-ip-address = "0.6"
+# Windows: tray, notifications, shortcuts
+tray-icon = "0.21"
+tauri-winrt-notification = "0.7"
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.61", features = [
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_Storage_EnhancedStorage",
+  "Win32_System_Variant",
+  "Win32_Foundation",
+] }
+winreg = "0.55"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"

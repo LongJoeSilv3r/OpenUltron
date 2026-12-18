@@ -1,0 +1,13 @@
+{
+  "name": "black-mesa",
+  "private": true,
+  "scripts": {
+    "icon": "bun tools/render-icon.ts tools/icon.svg tools/icon.png && tauri icon tools/icon.png -o src-tauri/icons",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@resvg/resvg-js": "^2"
+  }
+}

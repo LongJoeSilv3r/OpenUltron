@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c1a18"/>
+      <stop offset="1" stop-color="#0b0b0c"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffc061"/>
+      <stop offset="0.7" stop-color="#ff8a1f"/>
+      <stop offset="1" stop-color="#e2640d"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.62" r="0.5">
+      <stop offset="0" stop-color="#ff8a1f" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#ff8a1f" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tile"><rect x="40" y="40" width="944" height="944" rx="210"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect x="40" y="40" width="944" height="944" fill="url(#bg)"/>
+    <rect x="40" y="200" width="944" height="700" fill="url(#glow)"/>
+    <circle cx="512" cy="560" r="230" fill="url(#sun)"/>
+    <!-- the mesa: a flat-topped butte with stepped shoulders -->
+    <path d="M40 984 L40 720 L170 720 L230 650 L330 650 L372 470 L652 470 L694 650 L794 650 L854 720 L984 720 L984 984 Z" fill="#0b0b0c"/>
+    <rect x="372" y="470" width="280" height="14" fill="#ff8a1f" opacity="0.9"/>
+    <path d="M40 840 L984 840" stroke="#ff8a1f" stroke-opacity="0.18" stroke-width="6"/>
+  </g>
+  <rect x="40" y="40" width="944" height="944" rx="210" fill="none" stroke="#ff8a1f" stroke-opacity="0.35" stroke-width="10"/>
+</svg>

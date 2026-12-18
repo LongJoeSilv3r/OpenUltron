@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0b0c">
+  <title>Black Mesa</title>
+  <link rel="icon" href="favicon.png">
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><img src="icon.png" alt=""><span>Black Mesa</span></div>
+    <nav id="tabs">
+      <button data-view="chat" class="on">Chat</button>
+      <button data-view="pilot">Pilot</button>
+      <button data-view="memory">Memory</button>
+      <button data-view="reminders">Reminders</button>
+      <button data-view="settings">Settings</button>
+    </nav>
+    <div id="providers" class="providers" title="Model servers"></div>
+  </header>
+
+  <main>
+    <!-- CHAT -->
+    <section id="view-chat" class="view on">
+      <div class="bar">
+        <select id="model" aria-label="Model"></select>
+        <button id="refresh-models" class="ghost" title="Refresh models">↻</button>
+        <span class="spacer"></span>
+        <button id="new-chat" class="ghost">New chat</button>
+      </div>
+      <div id="messages" class="messages">
+        <div id="empty" class="empty">
+          <img src="icon.png" alt="">
+          <h1>What can I do for you?</h1>
+          <p>Runs on your own models through Ollama and Magnitude. Nothing leaves this PC.</p>
+          <div class="chips">
+            <button class="chip">What can you do?</button>
+            <button class="chip">Remind me to stretch in 30 minutes</button>
+            <button class="chip">Remember that I teach English part time</button>
+          </div>
+        </div>
+      </div>
+      <form id="composer" class="composer">
+        <button type="button" id="mic" class="mic" title="Talk (Ctrl+Space)" aria-label="Talk">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
+        </button>
+        <textarea id="input" rows="1" placeholder="Message Black Mesa…  (say “pilot, …” to drive the PC)"></textarea>
+        <button type="submit" id="send" class="send" aria-label="Send">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M3.4 20.4 21 12 3.4 3.6 3.39 10.2 15 12 3.39 13.8z"/></svg>
+        </button>
+      </form>
+    </section>
+
+    <!-- PILOT -->
+    <section id="view-pilot" class="view">
+      <div class="page">
+        <h2>Pilot</h2>
+        <p class="lead">Tell Black Mesa what to do on this PC. It looks at the screen and moves the mouse and keyboard, one step at a time.</p>
+        <div id="pilot-remote" class="notice hidden">Pilot only runs from the PC itself. From here you can watch and press Stop.</div>
+        <div class="card">
+          <label>Goal<textarea id="pilot-goal" rows="2" placeholder="Open Notepad and type a shopping list: eggs, milk, bread"></textarea></label>
+          <div class="row">
+            <label class="grow">Model <span class="muted">(needs a vision model)</span><select id="pilot-model"></select></label>
+            <label class="check"><input type="checkbox" id="pilot-auto"> Auto-approve safe steps</label>
+          </div>
+          <div class="row">
+            <button id="pilot-start" class="primary">Start Pilot</button>
+            <button id="pilot-stop" class="danger">Stop</button>
+            <span class="muted small">Press <kbd>Esc</kbd> twice anywhere to stop.</span>
+          </div>
+        </div>
+        <div id="pilot-approve" class="card approve hidden">
+          <div id="pilot-approve-text"></div>
+          <div class="row"><button id="pilot-yes" class="primary">Do it</button><button id="pilot-no" class="ghost">Stop here</button></div>
+        </div>
+        <ol id="pilot-log" class="log"></ol>
+        <p class="muted small">Safety: Pilot asks before every step unless auto-approve is on, and always asks before anything that sends, buys, deletes, installs or posts. It refuses to type passwords or card numbers.</p>
+      </div>
+    </section>
+
+    <!-- MEMORY -->
+    <section id="view-memory" class="view">
+      <div class="page">
+        <h2>Memory</h2>
+        <p class="lead">Facts Black Mesa keeps about you and uses in every chat. It adds them when you say “remember…”, or add one here.</p>
+        <form id="memory-form" class="row card">
+          <input id="memory-text" class="grow" placeholder="I prefer metric units">
+          <button class="primary">Add</button>
+        </form>
+        <ul id="memory-list" class="list"></ul>
+      </div>
+    </section>
+
+    <!-- REMINDERS -->
+    <section id="view-reminders" class="view">
+      <div class="page">
+        <h2>Reminders</h2>
+        <p class="lead">You get a Windows notification and a spoken alert. Ask in chat (“remind me at 7 to call Mom”) or add one here. Black Mesa keeps running in the tray when you close the window, so reminders still fire.</p>
+        <form id="reminder-form" class="row card wrap">
+          <input id="reminder-text" class="grow" placeholder="Call Mom">
+          <input id="reminder-when" type="datetime-local">
+          <button class="primary">Add</button>
+        </form>
+        <ul id="reminder-list" class="list"></ul>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="view-settings" class="view">
+      <div class="page">
+        <h2>Settings</h2>
+
+        <div class="card">
+          <h3>Voice</h3>
+          <p class="muted">Speech-to-text runs offline with whisper.cpp. The voice pack is a one-time 157 MB download.</p>
+          <div class="row wrap">
+            <span id="voice-state" class="pill">Checking…</span>
+            <button id="voice-install" class="primary hidden">Install voice pack</button>
+            <div id="voice-progress" class="progress hidden"><div></div></div>
+          </div>
+          <label class="check"><input type="checkbox" id="tts"> Read replies aloud</label>
+          <div class="row wrap">
+            <label class="grow">Spoken voice<select id="voice-name"></select></label>
+            <button id="voice-test" class="ghost">Test</button>
+          </div>
+        </div>
+
+        <div class="card" id="lan-card">
+          <h3>Phone access</h3>
+          <p class="muted">Use Black Mesa from your phone or another computer on the same Wi-Fi. Windows may ask once to allow it through the firewall: choose Private networks.</p>
+          <label class="check"><input type="checkbox" id="lan-on"> Allow devices on my Wi-Fi</label>
+          <div id="lan-details" class="lan hidden">
+            <div id="lan-qr" class="qr"></div>
+            <div>
+              <p>Scan with your phone camera, or open:</p>
+              <code id="lan-url"></code>
+              <p class="row"><button id="lan-copy" class="ghost">Copy link</button><button id="lan-newkey" class="ghost">New pairing code</button></p>
+              <p class="muted small">A new pairing code signs out every paired device.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Assistant</h3>
+          <label>Instructions <span class="muted">(optional: how Black Mesa should behave)</span>
+            <textarea id="system-prompt" rows="4" placeholder="You are Black Mesa, a helpful personal assistant…"></textarea></label>
+          <div class="row"><button id="save-prompt" class="primary">Save</button><span id="saved" class="muted small"></span></div>
+        </div>
+
+        <div class="card">
+          <h3>Models</h3>
+          <p class="muted">Black Mesa uses whatever is installed in Ollama and Magnitude. Add a model with <code>ollama pull &lt;name&gt;</code>, or in the Magnitude app. For Pilot, pick a model with vision.</p>
+          <div id="provider-detail"></div>
+        </div>
+        <p class="muted small" id="about"></p>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>
